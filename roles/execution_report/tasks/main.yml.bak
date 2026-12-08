@@ -1,0 +1,42 @@
+---
+- name: Work out which VMs were in this run
+  ansible.builtin.set_fact:
+    report_hosts: "{{ query('inventory_hostnames', (patch_target | default('patch_now')) ~ ':&windows_targets') }}"
+
+- name: Pick the report ID from the patch cycle
+  ansible.builtin.set_fact:
+    report_id: "{{ (hostvars[report_hosts[0]].patch_id | default('manual')) if (report_hosts | length > 0) else 'manual' }}"
+
+- name: Build one CSV row per VM
+  ansible.builtin.set_fact:
+    report_rows: "{{ report_rows | default([]) + [fields | map('string') | map('replace', dq, dq ~ dq) | map('regex_replace', '^', dq) | map('regex_replace', '$', dq) | join(',')] }}"
+  vars:
+    dq: '"'
+    hv: "{{ hostvars[item] }}"
+    fields:
+      - "{{ item }}"
+      - "{{ hv.ansible_host | default('') }}"
+      - "{{ hv.patch_id | default('') }}"
+      - "{{ 'SUCCESS' if (hv.patch_completed | default(false) | bool) else ('FAILED' if (hv.patch_failed | default(false) | bool) else 'NOT RUN') }}"
+      - "{{ hv.patch_failed_phase | default('') }}"
+      - "{{ hv.patch_failure_reason | default('') }}"
+      - "{{ hv.patch_phases_done | default([]) | join('|') }}"
+      - "{{ hv.patch_snapshot_created | default(false) }}"
+      - "{{ hv.patch_rollback_status | default('') }}"
+  loop: "{{ report_hosts }}"
+
+- name: Make sure the reports folder exists
+  ansible.builtin.file:
+    path: "{{ report_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Write the CSV
+  ansible.builtin.copy:
+    dest: "{{ report_dir }}/patch_report_{{ report_id }}.csv"
+    mode: "0644"
+    content: '{{ (["hostname,ip,patch_id,status,failed_phase,failure_reason,phases_done,snapshot_created,rollback_status"] + (report_rows | default([]))) | join("\n") }}{{ "\n" }}'
+
+- name: Show where the report is
+  ansible.builtin.debug:
+    msg: "Report written to {{ report_dir }}/patch_report_{{ report_id }}.csv"

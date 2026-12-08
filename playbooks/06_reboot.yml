@@ -1,0 +1,33 @@
+---
+- name: Phase 6 - Reboot management
+  hosts: "{{ patch_target | default('patch_now') }}:&windows_targets"
+  gather_facts: false
+  become: false
+  serial: "{{ patch_batch_size | default(1) }}"
+  vars:
+    patch_phase_id: 6
+    patch_phase_name: "Phase 6 - Reboot management"
+
+  tasks:
+    - name: Run this phase with failure tracking
+      when: not (patch_failed | default(false) | bool)
+      block:
+        - name: Remember which phase is running
+          ansible.builtin.include_role:
+            name: patch_tracker
+            tasks_from: phase_start
+
+        - name: Reboot and wait for the VM to return
+          ansible.builtin.include_role:
+            name: reboot_mgmt_win
+
+        - name: Mark this phase as completed
+          ansible.builtin.include_role:
+            name: patch_tracker
+            tasks_from: phase_done
+
+      rescue:
+        - name: Record the failure for the report
+          ansible.builtin.include_role:
+            name: patch_tracker
+            tasks_from: record_failure

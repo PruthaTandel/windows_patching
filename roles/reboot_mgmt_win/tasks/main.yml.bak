@@ -1,0 +1,9 @@
+---
+- name: Reboot the Windows VM and wait for it to come back
+  ansible.windows.win_reboot:
+    reboot_timeout: 1800
+    post_reboot_delay: 30
+    msg: "Patching reboot - {{ patch_id | default('n/a') }}"
+
+- name: Confirm WinRM works after the reboot
+  ansible.windows.win_ping:

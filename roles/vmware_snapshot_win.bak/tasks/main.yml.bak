@@ -1,0 +1,33 @@
+---
+- name: Revert the VM to the pre-patch snapshot
+  community.vmware.vmware_guest_snapshot:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ vcenter_validate_certs }}"
+    datacenter: "{{ vcenter_datacenter }}"
+    folder: "{{ vcenter_vm_folder }}"
+    name: "{{ inventory_hostname }}"
+    snapshot_name: "PRE_PATCH_{{ patch_id }}"
+    state: revert
+  delegate_to: localhost
+
+- name: Power the VM on
+  community.vmware.vmware_guest_powerstate:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ vcenter_validate_certs }}"
+    datacenter: "{{ vcenter_datacenter }}"
+    folder: "{{ vcenter_vm_folder }}"
+    name: "{{ inventory_hostname }}"
+    state: powered-on
+  delegate_to: localhost
+
+- name: Wait until WinRM answers again
+  ansible.builtin.wait_for:
+    host: "{{ ansible_host }}"
+    port: "{{ ansible_port | default(5985) }}"
+    delay: 30
+    timeout: 900
+  delegate_to: localhost

@@ -1,0 +1,128 @@
+
+---
+- name: Install Nginx on Windows target
+  hosts: windows_targets
+  gather_facts: false
+
+  vars:
+    nginx_version: "1.30.8"
+    nginx_zip_url: "https://nginx.org/download/nginx-1.30.8.zip"
+    nginx_zip_path: "C:\\Temp\\nginx-1.30.8.zip"
+    nginx_install_path: "C:\\nginx"
+
+  tasks:
+    - name: Create temporary directory
+      ansible.windows.win_file:
+        path: C:\Temp
+        state: directory
+
+    - name: Download Nginx ZIP from official website
+      ansible.windows.win_get_url:
+        url: "{{ nginx_zip_url }}"
+        dest: "{{ nginx_zip_path }}"
+
+    - name: Extract Nginx ZIP and install in C:\nginx
+  community.windows.win_unzip:
+    src: C:\Temp\nginx.zip
+    dest: C:\
+    delete_archive: false
+
+- name: Normalize Nginx installation directory
+  ansible.windows.win_powershell:
+    script: |
+      $root = "C:\nginx"
+      $exe = Get-ChildItem C:\ -Recurse -Filter nginx.exe -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -match '^C:\\nginx[^\\]*\\nginx\.exe$|^C:\\nginx\\nginx\.exe$' } |
+        Select-Object -First 1
+
+      if ($exe -and $exe.DirectoryName -ne $root) {
+        New-Item -ItemType Directory -Path $root -Force | Out-Null
+        Copy-Item "$($exe.DirectoryName)\*" $root -Recurse -Force
+      }
+
+      if (-not (Test-Path "$root\nginx.exe")) {
+        throw "nginx.exe was not found after extraction"
+      }
+
+- name: Add Nginx installation directory to system PATH
+  ansible.windows.win_path:
+    elements:
+      - C:\nginx
+    scope: machine
+
+- name: Start Nginx if it is not already running
+  ansible.windows.win_powershell:
+    script: |
+      $exe = "C:\nginx\nginx.exe"
+      if (-not (Get-Process nginx -ErrorAction SilentlyContinue)) {
+        Start-Process -FilePath $exe -WorkingDirectory "C:\nginx"
+      }
+
+- name: Verify Nginx installation
+  ansible.windows.win_powershell:
+    script: |
+      $exe = "C:\nginx\nginx.exe"
+      $installed = Test-Path $exe
+      $running = $false
+      $version = "Not found"
+
+      if ($installed) {
+        $running = $null -ne (Get-Process nginx -ErrorAction SilentlyContinue)
+        $version = ((& $exe -v 2>&1 | Out-String).Trim())
+      }
+
+      @{
+        InstallPath = "C:\nginx"
+        Installed = $installed
+        Running = $running
+        Version = $version
+      } | ConvertTo-Json -Compress
+  register: nginx_status
+
+- name: Add Nginx installation directory to system PATH
+  ansible.windows.win_path:
+        elements:
+          - "{{ nginx_install_path }}"
+        scope: machine
+        state: present
+
+    - name: Start Nginx if it is not already running
+      ansible.windows.win_shell: |
+        $process = Get-Process nginx -ErrorAction SilentlyContinue
+
+        if (!$process) {
+            Start-Process -FilePath "C:\nginx\nginx.exe" `
+                          -WorkingDirectory "C:\nginx"
+            Start-Sleep -Seconds 3
+        }
+
+        $process = Get-Process nginx -ErrorAction SilentlyContinue
+
+        if (!$process) {
+            throw "Nginx failed to start. Check C:\nginx\logs\error.log"
+        }
+
+        Write-Output "Nginx is running."
+      args:
+        executable: powershell.exe
+
+    - name: Verify Nginx installation
+      ansible.windows.win_shell: |
+        $exe = Test-Path "C:\nginx\nginx.exe"
+        $process = Get-Process nginx -ErrorAction SilentlyContinue
+
+        [PSCustomObject]@{
+            Installed = $exe
+            Running = [bool]$process
+            Version = if ($exe) {
+                (Get-Item "C:\nginx\nginx.exe").VersionInfo.FileVersion
+            } else {
+                "Not found"
+            }
+            InstallPath = "C:\nginx"
+        } | ConvertTo-Json -Compress
+      register: nginx_status
+
+    - name: Display Nginx installation result
+      ansible.builtin.debug:
+        var: nginx_status.stdout

@@ -1,0 +1,138 @@
+---
+# appshutdown.yml - Phase 3 (Windows): application shutdown before patching
+# Order: IIS -> scheduled tasks -> application services -> middleware services
+# (scheduled tasks are disabled before the services stop, so they can't restart anything)
+#
+# Run:  ansible-playbook -i inventory.yml appshutdown.yml
+#       ansible-playbook -i inventory.yml appshutdown.yml -e patch_target=ca-rdp
+#
+# Edit the lists below (or override them in group_vars / host_vars).
+# Use the SERVICE NAME (not the display name). Find it with: Get-Service | Select Name,DisplayName
+
+- name: Phase 3 - Application shutdown (Windows)
+  hosts: "{{ patch_target | default('windows_targets') }}"
+  gather_facts: false
+  become: false
+  any_errors_fatal: true
+  serial: "{{ patch_batch_size | default(1) }}"
+
+  vars:
+    stop_iis: true
+    iis_services:
+      - W3SVC                      # World Wide Web Publishing Service (stops all sites/app pools)
+
+    # Scheduled tasks to disable and stop (path must end with \)
+    scheduled_tasks: []
+    #  - { name: "NightlyExport", path: '\MyApp\' }
+    #  - { name: "CleanupJob",    path: '\' }
+
+    # Application services (stopped first)
+    app_services: []
+    #  - MyAppService
+    #  - MyAppWorker
+
+    # Middleware services (stopped last, since apps depend on them)
+    middleware_services: []
+    #  - MSMQ
+    #  - Tomcat9
+    #  - RabbitMQ
+
+    service_stop_timeout: 120      # seconds to wait for each service to stop
+
+  pre_tasks:
+    - name: Health gate - confirm the VM responds
+      ansible.windows.win_ping:
+
+  tasks:
+    # ---------------- 1. IIS ----------------
+    - name: Check IIS service(s)
+      ansible.windows.win_service_info:
+        name: "{{ item }}"
+      loop: "{{ iis_services }}"
+      register: iis_info
+      when: stop_iis | bool
+
+    - name: Stop IIS
+      ansible.windows.win_service:
+        name: "{{ item.item }}"
+        state: stopped
+        force_dependent_services: true
+        timeout: "{{ service_stop_timeout }}"
+      loop: "{{ iis_info.results | default([]) | selectattr('exists', 'defined') | selectattr('exists') | list }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: stop_iis | bool
+
+    # ---------------- 2. Scheduled tasks ----------------
+    - name: Disable scheduled tasks (so they don't start during patching)
+      community.windows.win_scheduled_task:
+        name: "{{ item.name }}"
+        path: "{{ item.path | default('\\') }}"
+        enabled: false
+      loop: "{{ scheduled_tasks }}"
+      loop_control:
+        label: "{{ item.path | default('\\') }}{{ item.name }}"
+      when: scheduled_tasks | length > 0
+
+    - name: Stop any running instance of those tasks
+      ansible.windows.win_shell: |
+        $t = Get-ScheduledTask -TaskName '{{ item.name }}' -TaskPath '{{ item.path | default("\\") }}' -ErrorAction SilentlyContinue
+        if ($t -and $t.State -eq 'Running') { Stop-ScheduledTask -InputObject $t }
+      loop: "{{ scheduled_tasks }}"
+      loop_control:
+        label: "{{ item.path | default('\\') }}{{ item.name }}"
+      when: scheduled_tasks | length > 0
+      changed_when: false
+
+    # ---------------- 3. Application services ----------------
+    - name: Check application services
+      ansible.windows.win_service_info:
+        name: "{{ item }}"
+      loop: "{{ app_services }}"
+      register: app_info
+
+    - name: Stop application services
+      ansible.windows.win_service:
+        name: "{{ item.item }}"
+        state: stopped
+        timeout: "{{ service_stop_timeout }}"
+      loop: "{{ app_info.results | default([]) | selectattr('exists') | list }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    # ---------------- 4. Middleware services ----------------
+    - name: Check middleware services
+      ansible.windows.win_service_info:
+        name: "{{ item }}"
+      loop: "{{ middleware_services }}"
+      register: mw_info
+
+    - name: Stop middleware services
+      ansible.windows.win_service:
+        name: "{{ item.item }}"
+        state: stopped
+        timeout: "{{ service_stop_timeout }}"
+      loop: "{{ mw_info.results | default([]) | selectattr('exists') | list }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    # ---------------- 5. Verify ----------------
+    - name: Re-check all services
+      ansible.windows.win_service_info:
+        name: "{{ item }}"
+      loop: "{{ (iis_services if stop_iis | bool else []) + app_services + middleware_services }}"
+      register: final_info
+
+    - name: Confirm everything is stopped
+      ansible.builtin.assert:
+        that:
+          - item.exists == false or item.services[0].state == 'stopped'
+        fail_msg: "{{ item.item }} is still running on {{ inventory_hostname }}."
+        success_msg: "{{ item.item }}: {{ 'not installed (skipped)' if not item.exists else 'stopped' }}"
+      loop: "{{ final_info.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Shutdown summary
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: application shutdown complete. Safe to patch."

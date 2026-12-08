@@ -1,0 +1,48 @@
+---
+- name: Work out which VMs were in this run
+  ansible.builtin.set_fact:
+    report_hosts: "{{ query('inventory_hostnames', (patch_target | default('patch_now')) ~ ':&windows_targets') }}"
+
+- name: Build one line per VM (overall result only)
+  ansible.builtin.set_fact:
+    report_rows: "{{ report_rows | default([]) + [fields | map('string') | map('replace', dq, dq ~ dq) | map('regex_replace', '^', dq) | map('regex_replace', '$', dq) | join(',')] }}"
+  vars:
+    dq: '"'
+    hv: "{{ hostvars[item] }}"
+    result: >-
+      {{ 'Successfully completed'
+         if (hv.patch_completed | default(false) | bool)
+         else ('Failed (' ~ (hv.patch_failed_phase | default('unknown phase', true)) ~ ': '
+               ~ (hv.patch_failure_reason | default('no reason recorded', true)) ~ ')'
+               if (hv.patch_failed | default(false) | bool)
+               else 'Failed (did not start - precheck failed or VM unreachable)') }}
+    fields:
+      - "{{ item }}"
+      - "{{ hv.ansible_host | default('') }}"
+      - "{{ patch_id | default('') }}"
+      - "{{ result | trim }}"
+  loop: "{{ report_hosts }}"
+
+- name: Make sure the reports folder exists
+  ansible.builtin.file:
+    path: "{{ report_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Write the CSV (one row per line)
+  ansible.builtin.copy:
+    dest: "{{ report_dir }}/patch_report_{{ patch_id | default('manual') }}.csv"
+    mode: "0644"
+    content: |
+      hostname,ip,patch_id,result
+      {% for row in report_rows | default([]) %}
+      {{ row }}
+      {% endfor %}
+
+- name: Show the report on screen
+  ansible.builtin.debug:
+    msg: "{{ ['hostname | ip | patch_id | result'] + (report_rows | default([]) | map('replace', '\",\"', ' | ') | map('replace', '\"', '') | list) }}"
+
+- name: Show where the report is saved
+  ansible.builtin.debug:
+    msg: "Report saved to {{ report_dir }}/patch_report_{{ patch_id | default('manual') }}.csv"

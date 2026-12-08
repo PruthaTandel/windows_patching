@@ -1,0 +1,42 @@
+---
+- name: Find the VM's folder in vCenter
+  community.vmware.vmware_guest_info:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+    datacenter: "{{ vcenter_datacenter }}"
+    name: "{{ inventory_hostname }}"
+  delegate_to: localhost
+  register: snap_vm_info
+
+- name: Create the pre-patch snapshot
+  community.vmware.vmware_guest_snapshot:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+    datacenter: "{{ vcenter_datacenter }}"
+    folder: "{{ snap_vm_info.instance.hw_folder }}"
+    name: "{{ inventory_hostname }}"
+    snapshot_name: "{{ patch_snapshot_name | default('PRE_PATCH_' ~ patch_id) }}"
+    description: "Pre-patch snapshot taken by Ansible"
+    memory_dump: false
+    quiesce: false
+    state: present
+  delegate_to: localhost
+  when: vmware_snapshot_action == 'create'
+
+- name: Remove the pre-patch snapshot
+  community.vmware.vmware_guest_snapshot:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+    datacenter: "{{ vcenter_datacenter }}"
+    folder: "{{ snap_vm_info.instance.hw_folder }}"
+    name: "{{ inventory_hostname }}"
+    snapshot_name: "{{ patch_snapshot_name | default('PRE_PATCH_' ~ patch_id) }}"
+    state: absent
+  delegate_to: localhost
+  when: vmware_snapshot_action == 'remove'

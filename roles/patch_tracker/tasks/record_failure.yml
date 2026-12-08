@@ -1,0 +1,23 @@
+---
+- name: Show the failure
+  ansible.builtin.debug:
+    msg: >-
+      FAILED {{ patch_phase_name | default('unknown phase') }} on {{ inventory_hostname }} -
+      {{ ansible_failed_task.name | default('unknown task') }}:
+      {{ ansible_failed_result.msg | default('unknown error') }}
+
+- name: Record the rollback note if the caller passed one
+  ansible.builtin.set_fact:
+    patch_rollback_status: "{{ patch_tracker_rollback_note }}"
+    cacheable: true
+  when: patch_tracker_rollback_note is defined
+
+- name: Record the failure details (must be last - it switches off the rest of this rescue)
+  ansible.builtin.set_fact:
+    patch_failed: true
+    patch_failed_phase: "{{ patch_phase_name | default(patch_current_phase | default('unknown phase', true)) }}"
+    patch_failure_reason: >-
+      {{ (ansible_failed_task.name | default('unknown task')) ~ ': ' ~
+         (ansible_failed_result.msg | default('unknown error') | string
+          | regex_replace('\s+', ' ') | truncate(200, True, '...')) }}
+    cacheable: true

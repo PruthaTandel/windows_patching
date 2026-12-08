@@ -1,0 +1,7 @@
+---
+- name: Execution report - write the CSV
+  hosts: localhost
+  gather_facts: false
+
+  roles:
+    - role: execution_report

@@ -1,0 +1,48 @@
+---
+# MOCK role: proves the Phase 5 flow on Windows without patching anything.
+- name: Confirm WinRM connectivity
+  ansible.windows.win_ping:
+
+- name: Collect OS details (read-only)
+  ansible.windows.win_shell: |
+    $os = Get-CimInstance Win32_OperatingSystem
+    "$($os.Caption) build $($os.BuildNumber)"
+  register: bigfix_mock_os
+  changed_when: false
+
+- name: Check whether the BigFix client is installed
+  ansible.windows.win_service_info:
+    name: BESClient
+  register: bigfix_mock_client
+
+- name: List the 3 most recent installed hotfixes (read-only)
+  ansible.windows.win_shell: |
+    Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 3 | ForEach-Object { "$($_.HotFixID) $($_.InstalledOn)" }
+  register: bigfix_mock_hotfix
+  changed_when: false
+  failed_when: false
+
+- name: Check for a pending reboot (read-only)
+  ansible.windows.win_shell: |
+    Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'
+  register: bigfix_mock_reboot
+  changed_when: false
+
+- name: Make sure the marker folder exists
+  ansible.windows.win_file:
+    path: C:\Temp
+    state: directory
+
+- name: Simulate the patch step by writing a marker file
+  ansible.windows.win_copy:
+    dest: "C:\\Temp\\patch_mock_{{ patch_id }}.txt"
+    content: "MOCK patch run for {{ inventory_hostname }} / {{ patch_id }}. No patches were installed.\r\n"
+
+- name: Show what the mock found
+  ansible.builtin.debug:
+    msg:
+      - "MOCK PATCH - nothing was installed"
+      - "OS: {{ bigfix_mock_os.stdout | trim }}"
+      - "BigFix client installed: {{ bigfix_mock_client.exists }}"
+      - "Recent hotfixes: {{ bigfix_mock_hotfix.stdout_lines | default([]) }}"
+      - "Reboot pending: {{ bigfix_mock_reboot.stdout | trim }}"

@@ -1,0 +1,156 @@
+
+---
+- name: Pre-check 1 and 2 - VM existence and network connectivity
+  hosts: "{{ patch_target | default('patch_now') }}:&windows_targets"
+  gather_facts: false
+  become: false
+
+  vars:
+    target_vm_name: "{{ inventory_hostname }}"
+    target_ip: "{{ ansible_host }}"
+    winrm_port: "{{ ansible_port | default(5985) }}"
+
+  tasks:
+    - name: Look up the target VM in vCenter
+      community.vmware.vmware_guest_info:
+        hostname: "{{ vcenter_hostname }}"
+        username: "{{ vcenter_username }}"
+        password: "{{ vcenter_password }}"
+        validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+        datacenter: "{{ vcenter_datacenter }}"
+        name: "{{ target_vm_name }}"
+      delegate_to: localhost
+      register: vm_info
+      ignore_errors: true
+
+    - name: Report VM existence and power state
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'VM FOUND - power state: ' ~ vm_info.instance.hw_power_status ~
+             ', VMware Tools: ' ~ vm_info.instance.guest_tools_status
+             if (vm_info is succeeded and vm_info.instance is defined)
+             else 'VM NOT FOUND (or vCenter unreachable): ' ~ (vm_info.msg | default('unknown error')) }}
+
+    - name: Stop if VM is not powered on
+      ansible.builtin.assert:
+        that:
+          - vm_info is succeeded
+          - vm_info.instance.hw_power_status == 'poweredOn'
+        fail_msg: "Target VM is missing or not powered on - aborting."
+        success_msg: "Target VM exists and is powered on."
+
+    - name: Check WinRM port is reachable from the Ansible VM
+      ansible.builtin.wait_for:
+        host: "{{ target_ip }}"
+        port: "{{ winrm_port }}"
+        timeout: 15
+      delegate_to: localhost
+      register: port_check
+      ignore_errors: true
+
+    - name: Report port status
+      ansible.builtin.debug:
+        msg: "{{ 'WinRM port ' ~ winrm_port ~ ' is OPEN on ' ~ target_ip
+                 if port_check is succeeded
+                 else 'WinRM port ' ~ winrm_port ~ ' is NOT reachable on ' ~ target_ip ~ ' (firewall / listener?)' }}"
+
+    - name: Stop if WinRM port is closed
+      ansible.builtin.assert:
+        that: port_check is succeeded
+        fail_msg: "WinRM port {{ winrm_port }} is closed on {{ target_ip }} - fix firewall / WinRM listener first."
+        success_msg: "WinRM port is reachable."
+
+- name: Pre-check 2, 3 and 4 - Auth, software and patch status
+  hosts: "{{ patch_target | default('patch_now') }}:&windows_targets"
+  gather_facts: false
+  become: false
+
+  tasks:
+    - name: Ansible-level connectivity test (WinRM + credentials)
+      ansible.windows.win_ping:
+
+    - name: Check Nginx (service, binary, PATH)
+      ansible.windows.win_shell: |
+        $svc  = Get-Service -Name '*nginx*' -ErrorAction SilentlyContinue |
+                Select-Object Name, @{n='Status';e={$_.Status.ToString()}}
+        $paths = @('C:\nginx\nginx.exe','C:\Program Files\nginx\nginx.exe','C:\tools\nginx\nginx.exe') |
+                 Where-Object { Test-Path $_ }
+        $cmd  = (Get-Command nginx.exe -ErrorAction SilentlyContinue).Source
+        [pscustomobject]@{
+          service_found = [bool]$svc
+          service       = @($svc)
+          binary_paths  = @($paths)
+          on_path       = $cmd
+          installed     = ([bool]$svc -or [bool]$paths -or [bool]$cmd)
+        } | ConvertTo-Json -Compress -Depth 4
+      register: nginx_raw
+      changed_when: false
+
+    - name: Check MySQL (installed programs registry + service)
+      ansible.windows.win_shell: |
+        $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+        $prog = Get-ItemProperty $keys -ErrorAction SilentlyContinue |
+                Where-Object { $_.DisplayName -like 'MySQL*' } |
+                Select-Object DisplayName, DisplayVersion
+        $svc  = Get-Service -Name 'MySQL*' -ErrorAction SilentlyContinue |
+                Select-Object Name, @{n='Status';e={$_.Status.ToString()}}
+        [pscustomobject]@{
+          programs  = @($prog)
+          service   = @($svc)
+          installed = ([bool]$prog -or [bool]$svc)
+        } | ConvertTo-Json -Compress -Depth 4
+      register: mysql_raw
+      changed_when: false
+
+    - name: Parse software results
+      ansible.builtin.set_fact:
+        nginx: "{{ nginx_raw.stdout | from_json }}"
+        mysql: "{{ mysql_raw.stdout | from_json }}"
+
+    - name: Report software status
+      ansible.builtin.debug:
+        msg:
+          - "Nginx installed: {{ nginx.installed }}  {{ nginx.service | default([]) }}  {{ nginx.binary_paths | default([]) }}"
+          - "MySQL installed: {{ mysql.installed }}  {{ mysql.programs | default([]) }}  {{ mysql.service | default([]) }}"
+
+    - name: Search for applicable updates not yet installed
+      ansible.windows.win_updates:
+        state: searched
+        category_names:
+          - SecurityUpdates
+          - CriticalUpdates
+          - UpdateRollups
+      become: true
+      become_method: runas
+      become_user: SYSTEM
+      register: pending_updates
+      ignore_errors: true
+
+    - name: Get most recent installed hotfixes
+      ansible.windows.win_shell: |
+        $h = @(Get-HotFix | Sort-Object InstalledOn -Descending |
+          Select-Object -First 5 HotFixID, Description,
+            @{n='InstalledOn';e={ if ($_.InstalledOn) { $_.InstalledOn.ToString('yyyy-MM-dd') } }})
+        ConvertTo-Json -Compress -InputObject $h
+      register: hotfix_raw
+      changed_when: false
+
+    - name: Check pending reboot flag
+      ansible.windows.win_reg_stat:
+        path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired
+      register: reboot_flag
+
+    - name: Patch compliance summary
+      ansible.builtin.debug:
+        msg:
+          - "Missing updates (count): {{ pending_updates.found_update_count | default('unknown') }}"
+          - "Missing KBs: {{ (pending_updates.updates | default({})).values() | map(attribute='kb') | flatten | list }}"
+          - "Last 5 installed hotfixes: {{ hotfix_raw.stdout | from_json }}"
+          - "Reboot pending: {{ reboot_flag.exists }}"
+          - >-
+            VERDICT: {{ 'COULD NOT DETERMINE - Windows Update search failed: ' ~ (pending_updates.msg | default('unknown error'))
+                        if pending_updates is failed
+                        else ('UP TO DATE' if (pending_updates.found_update_count | int == 0 and not reboot_flag.exists)
+                              else 'PATCHES MISSING or REBOOT PENDING') }}
+

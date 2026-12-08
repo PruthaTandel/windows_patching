@@ -1,0 +1,39 @@
+---
+- name: Phase 2 - VMware snapshot
+  hosts:  "{{ patch_target | default('patch_now') }}:&windows_targets"
+  gather_facts: false
+  become: false
+  serial: "{{ patch_batch_size | default(1) }}"
+  vars:
+    patch_phase_id: 2
+    patch_phase_name: "Phase 2 - VMware snapshot"
+
+  tasks:
+    - name: Run this phase with failure tracking
+      when: not (patch_failed | default(false) | bool)
+      block:
+        - name: Remember which phase is running
+          ansible.builtin.include_role:
+            name: patch_tracker
+            tasks_from: phase_start
+
+        - name: Create the pre-patch snapshot
+          ansible.builtin.include_role:
+            name: vmware_snapshot
+          vars:
+            vmware_snapshot_action: create
+
+        - name: Remember that the snapshot exists (Phase 9 needs this)
+          ansible.builtin.set_fact:
+            patch_snapshot_created: true
+
+        - name: Mark this phase as completed
+          ansible.builtin.include_role:
+            name: patch_tracker
+            tasks_from: phase_done
+
+      rescue:
+        - name: Record the failure for the report
+          ansible.builtin.include_role:
+            name: patch_tracker
+            tasks_from: record_failure

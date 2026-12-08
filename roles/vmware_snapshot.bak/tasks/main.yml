@@ -1,0 +1,14 @@
+---
+- name: Remove the pre-patch snapshot
+  vmware.vmware.vm_snapshot:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ vcenter_validate_certs }}"
+    datacenter: "{{ vcenter_datacenter }}"
+    folder: "{{ vcenter_vm_folder }}"
+    name: "{{ inventory_hostname }}"
+    snapshot_name: "PRE_PATCH_{{ patch_id }}"
+    state: absent
+  delegate_to: localhost
+  when: vmware_snapshot_action == 'remove'

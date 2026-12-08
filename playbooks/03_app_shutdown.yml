@@ -1,0 +1,37 @@
+---
+- name: Phase 3 - App shutdown (IIS)
+  hosts: "{{ patch_target | default('patch_now') }}:&windows_targets:&app_servers"
+  gather_facts: false
+  become: false
+  serial: "{{ patch_batch_size | default(1) }}"
+  vars:
+    patch_phase_id: 3
+    patch_phase_name: "Phase 3 - App shutdown"
+
+  tasks:
+    - name: Run this phase with failure tracking
+      when: not (patch_failed | default(false) | bool)
+      block:
+        - name: Remember which phase is running
+          ansible.builtin.include_role:
+            name: patch_tracker
+            tasks_from: phase_start
+
+        - name: Stop the application service
+          ansible.builtin.include_role:
+            name: service_lifecycle_win
+          vars:
+            service_lifecycle_action: stop
+            service_lifecycle_name: "{{ app_service_name }}"
+            service_lifecycle_port: "{{ app_service_port }}"
+
+        - name: Mark this phase as completed
+          ansible.builtin.include_role:
+            name: patch_tracker
+            tasks_from: phase_done
+
+      rescue:
+        - name: Record the failure for the report
+          ansible.builtin.include_role:
+            name: patch_tracker
+            tasks_from: record_failure

@@ -1,0 +1,43 @@
+---
+- name: Find the VM's folder in vCenter
+  community.vmware.vmware_guest_info:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+    datacenter: "{{ vcenter_datacenter }}"
+    name: "{{ inventory_hostname }}"
+  delegate_to: localhost
+  register: snap_vm_info
+
+- name: Revert the VM to the pre-patch snapshot
+  community.vmware.vmware_guest_snapshot:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+    datacenter: "{{ vcenter_datacenter }}"
+    folder: "{{ snap_vm_info.instance.hw_folder }}"
+    name: "{{ inventory_hostname }}"
+    snapshot_name: "PRE_PATCH_{{ patch_id }}"
+    state: revert
+  delegate_to: localhost
+
+- name: Power the VM on (revert of a non-memory snapshot leaves it off)
+  community.vmware.vmware_guest_powerstate:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+    datacenter: "{{ vcenter_datacenter }}"
+    folder: "{{ snap_vm_info.instance.hw_folder }}"
+    name: "{{ inventory_hostname }}"
+    state: powered-on
+  delegate_to: localhost
+
+- name: Wait for WinRM to come back
+  ansible.builtin.wait_for:
+    host: "{{ ansible_host }}"
+    port: "{{ ansible_port | default(5985) }}"
+    timeout: 600
+  delegate_to: localhost

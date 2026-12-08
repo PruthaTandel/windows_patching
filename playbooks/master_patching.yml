@@ -1,0 +1,60 @@
+---
+# Phase 0: check inputs and build the snapshot name ONCE for the whole run
+- name: Phase 0 - Validate run inputs and build the snapshot name
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Stop if no patch_id was given
+      ansible.builtin.assert:
+        that:
+          - patch_id is defined
+          - patch_id | string | length > 0
+        fail_msg: "patch_id is missing - run with -e patch_id=CHG000000X"
+        success_msg: "Starting patch cycle {{ patch_id }} on target '{{ patch_target | default('patch_now') }}'"
+
+    - name: Build the snapshot name (patch ID + date-time, IST)
+      ansible.builtin.set_fact:
+        patch_snapshot_name: "{{ patch_id }}_{{ lookup('ansible.builtin.pipe', 'TZ=Asia/Kolkata date +%Y%m%d_%H%M%S') }}"
+
+    - name: Show the snapshot name for this cycle
+      ansible.builtin.debug:
+        msg: "Snapshot name for this cycle: {{ patch_snapshot_name }}"
+
+- import_playbook: 01_precheck.yml
+
+- import_playbook: 02_snapshot.yml
+  vars:
+    patch_snapshot_name: "{{ hostvars['localhost']['patch_snapshot_name'] }}"
+
+- import_playbook: 03_app_shutdown.yml
+- import_playbook: 04_db_shutdown.yml
+- import_playbook: 05_bigfix_patch.yml
+- import_playbook: 06_reboot.yml
+- import_playbook: 07_db_startup.yml
+- import_playbook: 08_app_startup.yml
+
+- import_playbook: 09_snapshot_cleanup_rollback.yml
+  vars:
+    patch_snapshot_name: "{{ hostvars['localhost']['patch_snapshot_name'] }}"
+
+# Summary: one line per VM
+- name: Patch cycle summary
+  hosts: "{{ patch_target | default('patch_now') }}:&windows_targets"
+  gather_facts: false
+  tasks:
+    - name: Show the result for each VM
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }} | patch ID {{ patch_id }} |
+          snapshot {{ hostvars['localhost']['patch_snapshot_name'] }} |
+          {{ 'SUCCESS - all phases done, snapshot removed' if (patch_completed | default(false) | bool)
+             else 'FAILED in ' ~ (patch_failed_phase | default('unknown')) ~ ' - ' ~ (patch_failure_reason | default('')) ~
+                  ' | rollback: ' ~ (patch_rollback_status | default('n/a')) }}
+
+# Last: write the CSV report
+- name: Execution report - write the CSV
+  hosts: localhost
+  gather_facts: false
+
+  roles:
+    - role: execution_report

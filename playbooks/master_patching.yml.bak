@@ -1,0 +1,36 @@
+---
+# Phase 0: make sure a patch ID was given before anything runs
+- name: Phase 0 - Validate run inputs
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Stop if no patch_id was given
+      ansible.builtin.assert:
+        that:
+          - patch_id is defined
+          - patch_id | string | length > 0
+        fail_msg: "patch_id is missing - run with -e patch_id=CHG000000X"
+        success_msg: "Starting patch cycle {{ patch_id }} on target '{{ patch_target | default('patch_now') }}'"
+
+- import_playbook: 01_precheck.yml
+- import_playbook: 02_snapshot.yml
+- import_playbook: 03_app_shutdown.yml
+- import_playbook: 04_db_shutdown.yml
+- import_playbook: 05_bigfix_patch.yml
+- import_playbook: 06_reboot.yml
+- import_playbook: 07_db_startup.yml
+- import_playbook: 08_app_startup.yml
+- import_playbook: 09_snapshot_cleanup_rollback.yml
+
+# Final summary: one line per VM
+- name: Patch cycle summary
+  hosts: "{{ patch_target | default('patch_now') }}:&windows_targets"
+  gather_facts: false
+  tasks:
+    - name: Show the result for each VM
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }} | patch ID {{ patch_id }} |
+          {{ 'SUCCESS - all phases done, snapshot removed' if (patch_completed | default(false) | bool)
+             else 'FAILED in ' ~ (patch_failed_phase | default('unknown')) ~ ' - ' ~ (patch_failure_reason | default('')) ~
+                  ' | rollback: ' ~ (patch_rollback_status | default('n/a')) }}

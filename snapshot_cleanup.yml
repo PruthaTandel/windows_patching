@@ -1,0 +1,94 @@
+---
+# Phase 4 (Windows): remove the pre-patch snapshot
+# Snapshot naming convention: <vm name>-<YYYYMMDD>-<HHMM>   e.g. ca-rdp-20261203-1015
+# Run only AFTER patching has been verified. Removal is permanent.
+#
+# Run:  ansible-playbook -i inventory.yml snapshot_cleanup.yml
+#       ansible-playbook -i inventory.yml snapshot_cleanup.yml -e patch_target=ca-rdp
+
+- name: Phase 4 - Remove the pre-patch snapshot (Windows)
+  hosts: "{{ patch_target | default('windows_targets') }}"
+  gather_facts: false
+  become: false
+  any_errors_fatal: true
+  serial: "{{ patch_batch_size | default(1) }}"
+
+  vars:
+    vm_name_in_vcenter: "{{ vcenter_vm_name | default(inventory_hostname) }}"
+    vm_folder: "{{ vcenter_vm_folder | default('/' ~ vcenter_datacenter ~ '/vm') }}"
+    # Matches exactly: <vm name>-<8 digits>-<4 digits>
+    snapshot_regex: '^{{ vm_name_in_vcenter | regex_escape }}-\d{8}-\d{4}$'
+
+  module_defaults:
+    group/vmware:
+      hostname: "{{ vcenter_hostname }}"
+      username: "{{ vcenter_username }}"
+      password: "{{ vcenter_password }}"
+      validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+
+  pre_tasks:
+    - name: Health gate - confirm the VM still responds after patching
+      ansible.windows.win_ping:
+
+  tasks:
+    - name: List snapshots on the VM
+      community.vmware.vmware_guest_snapshot_info:
+        datacenter: "{{ vcenter_datacenter }}"
+        folder: "{{ vm_folder }}"
+        name: "{{ vm_name_in_vcenter }}"
+      delegate_to: localhost
+      vars:
+        ansible_connection: local
+      register: snaps
+
+    - name: Show all snapshots found
+      ansible.builtin.debug:
+        msg: "All snapshots on {{ vm_name_in_vcenter }}: {{ snaps.guest_snapshots.snapshots | default([]) | map(attribute='name') | list }}"
+
+    - name: Pick the pre-patch snapshots to remove
+      ansible.builtin.set_fact:
+        snaps_to_remove: >-
+          {{ snaps.guest_snapshots.snapshots | default([])
+             | map(attribute='name')
+             | select('match', snapshot_regex)
+             | list }}
+
+    - name: Show what will be removed
+      ansible.builtin.debug:
+        msg: >-
+          {{ ('Will remove: ' ~ (snaps_to_remove | join(', ')))
+             if snaps_to_remove | length > 0
+             else 'No snapshot matching <vm>-<date>-<time> found on ' ~ vm_name_in_vcenter ~ ' - nothing to remove.' }}
+
+    - name: Remove the pre-patch snapshot(s)
+      community.vmware.vmware_guest_snapshot:
+        datacenter: "{{ vcenter_datacenter }}"
+        folder: "{{ vm_folder }}"
+        name: "{{ vm_name_in_vcenter }}"
+        state: absent
+        snapshot_name: "{{ item }}"
+        remove_children: false
+      loop: "{{ snaps_to_remove }}"
+      delegate_to: localhost
+      vars:
+        ansible_connection: local
+      when: snaps_to_remove | length > 0
+
+    - name: List snapshots again to verify
+      community.vmware.vmware_guest_snapshot_info:
+        datacenter: "{{ vcenter_datacenter }}"
+        folder: "{{ vm_folder }}"
+        name: "{{ vm_name_in_vcenter }}"
+      delegate_to: localhost
+      vars:
+        ansible_connection: local
+      register: snaps_after
+
+    - name: Confirm no matching snapshot is left
+      ansible.builtin.assert:
+        that:
+          - >-
+            (snaps_after.guest_snapshots.snapshots | default([])
+             | map(attribute='name') | select('match', snapshot_regex) | list | length) == 0
+        fail_msg: "A snapshot matching {{ snapshot_regex }} is still on {{ vm_name_in_vcenter }}."
+        success_msg: "{{ vm_name_in_vcenter }}: pre-patch snapshot removed. Remaining snapshots: {{ snaps_after.guest_snapshots.snapshots | default([]) | map(attribute='name') | list }}"

@@ -1,0 +1,9 @@
+---
+- name: Record the phase that is starting
+  ansible.builtin.set_fact:
+    patch_current_phase: "{{ patch_phase_name }}"
+    cacheable: true
+
+- name: Show phase start
+  ansible.builtin.debug:
+    msg: "START {{ patch_phase_name }} on {{ inventory_hostname }} (patch ID {{ patch_id | default('none') }})"

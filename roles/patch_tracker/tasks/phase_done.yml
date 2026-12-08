@@ -1,0 +1,9 @@
+---
+- name: Add this phase to the completed list
+  ansible.builtin.set_fact:
+    patch_phases_done: "{{ (patch_phases_done | default([])) + [patch_phase_id | int] }}"
+    cacheable: true
+
+- name: Show phase done
+  ansible.builtin.debug:
+    msg: "DONE {{ patch_phase_name }} on {{ inventory_hostname }} - completed phases: {{ patch_phases_done }}"

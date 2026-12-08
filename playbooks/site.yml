@@ -1,0 +1,11 @@
+---
+- import_playbook: 01_precheck.yml
+- import_playbook: 02_snapshot.yml
+- import_playbook: 03_app_shutdown.yml
+- import_playbook: 04_db_shutdown.yml
+- import_playbook: 05_bigfix_patch.yml
+- import_playbook: 06_reboot.yml
+- import_playbook: 07_db_startup.yml
+- import_playbook: 08_app_startup.yml
+- import_playbook: 09_snapshot_cleanup_rollback.yml
+- import_playbook: 10_execution_report.yml

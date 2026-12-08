@@ -1,0 +1,14 @@
+all:
+  children:
+    windows_targets:
+      children:
+        app_servers:
+          hosts:
+            ca-rdp:
+              ansible_host: 192.168.85.120
+        db_servers:
+          hosts:
+            ca-rdp:
+    patch_now:                 # VMs listed here get patched; leave empty to patch nothing
+      hosts:
+        ca-rdp:

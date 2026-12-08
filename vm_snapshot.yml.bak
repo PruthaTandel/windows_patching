@@ -1,0 +1,111 @@
+---
+# vm_snapshot.yml
+# Takes a snapshot of the target VM through vCenter (runs from the Ansible node, not inside Windows).
+# Run: ansible-playbook -i inventory.yml vm_snapshot.yml
+#
+# Requires: community.vmware collection and pyvmomi on the control node.
+
+- name: Create snapshot of target Windows VM
+  hosts: localhost
+  gather_facts: false
+
+  vars:
+    # vcenter_hostname / username / password / datacenter / validate_certs
+    # come from group_vars/all/vars.yml - do not repeat them here.
+    target_vm_name: "{{ groups['windows_targets'][0] }}"   # inventory host name = VM name in vCenter
+    # snapshot name = <vm name>-<date>-<time> (fixed once in the first task)
+    snapshot_description: "Taken by Ansible before changes - {{ lookup('pipe', 'date') }}"
+    snapshot_memory: false     # true = include RAM state (slower, bigger, lets you revert to running state)
+    snapshot_quiesce: true     # true = consistent guest filesystem (needs VMware Tools running)
+    max_snapshots_allowed: 2   # safety limit: refuse to stack more snapshots than this
+    max_vm_disk_gb: 300        # policy: only snapshot VMs whose total disk size is below this (GB)
+
+  module_defaults:
+    group/vmware:
+      hostname: "{{ vcenter_hostname }}"
+      username: "{{ vcenter_username }}"
+      password: "{{ vcenter_password }}"
+      validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+
+  tasks:
+    - name: Fix the snapshot name once (VM name - date - time)
+      ansible.builtin.set_fact:
+        snapshot_name: "{{ target_vm_name }}-{{ lookup('pipe', 'date +%Y%m%d-%H%M') }}"
+
+    - name: Confirm VM exists and is powered on
+      community.vmware.vmware_guest_info:
+        datacenter: "{{ vcenter_datacenter }}"
+        name: "{{ target_vm_name }}"
+      register: vm_info
+
+    - name: Stop if VM is not powered on (quiesce needs a running guest)
+      ansible.builtin.assert:
+        that:
+          - vm_info.instance.hw_power_status == 'poweredOn'
+        fail_msg: "{{ target_vm_name }} is not powered on."
+      when: snapshot_quiesce | bool
+
+    - name: Get disk details of the VM
+      community.vmware.vmware_guest_disk_info:
+        datacenter: "{{ vcenter_datacenter }}"
+        name: "{{ target_vm_name }}"
+      register: disk_info
+
+    - name: Calculate total provisioned disk size
+      ansible.builtin.set_fact:
+        total_disk_bytes: "{{ disk_info.guest_disk_info.values() | map(attribute='capacity_in_bytes') | map('int') | sum }}"
+        max_disk_bytes: "{{ (max_vm_disk_gb | float * 1024 * 1024 * 1024) | int }}"
+
+    - name: Show disk size check
+      ansible.builtin.debug:
+        msg: >-
+          Total disk size of {{ target_vm_name }}: {{ (total_disk_bytes | int / 1024 / 1024 / 1024) | round(1) }} GB
+          (limit: under {{ max_vm_disk_gb }} GB across {{ disk_info.guest_disk_info | length }} disk(s))
+
+    - name: Refuse to snapshot if total disk size is not under the limit
+      ansible.builtin.assert:
+        that:
+          - total_disk_bytes | int < max_disk_bytes | int
+        fail_msg: >-
+          {{ target_vm_name }} has {{ (total_disk_bytes | int / 1024 / 1024 / 1024) | round(1) }} GB of disks,
+          which is not under the {{ max_vm_disk_gb }} GB limit. Snapshot NOT taken.
+        success_msg: "Disk size is under {{ max_vm_disk_gb }} GB - OK to snapshot."
+
+    - name: List existing snapshots
+      community.vmware.vmware_guest_snapshot_info:
+        datacenter: "{{ vcenter_datacenter }}"
+        uuid: "{{ vm_info.instance.hw_product_uuid }}"
+      register: existing
+
+    - name: Refuse to pile up too many snapshots
+      ansible.builtin.assert:
+        that:
+          - (existing.guest_snapshots.snapshots | default([]) | length) < max_snapshots_allowed
+        fail_msg: >-
+          {{ target_vm_name }} already has
+          {{ existing.guest_snapshots.snapshots | default([]) | length }} snapshot(s).
+          Delete old ones first - long snapshot chains slow the VM down.
+
+    - name: Create the snapshot
+      community.vmware.vmware_guest_snapshot:
+        datacenter: "{{ vcenter_datacenter }}"
+        uuid: "{{ vm_info.instance.hw_product_uuid }}"
+        state: present
+        snapshot_name: "{{ snapshot_name }}"
+        description: "{{ snapshot_description }}"
+        memory_dump: "{{ snapshot_memory }}"
+        quiesce: "{{ snapshot_quiesce }}"
+      register: snap_result
+
+    - name: Verify the snapshot now exists
+      community.vmware.vmware_guest_snapshot_info:
+        datacenter: "{{ vcenter_datacenter }}"
+        uuid: "{{ vm_info.instance.hw_product_uuid }}"
+      register: after
+
+    - name: Show result
+      ansible.builtin.debug:
+        msg:
+          - "Snapshot requested: {{ snapshot_name }}"
+          - "Snapshots now on {{ target_vm_name }}: {{ after.guest_snapshots.snapshots | map(attribute='name') | list }}"
+          - "Created OK: {{ snapshot_name in (after.guest_snapshots.snapshots | map(attribute='name') | list) }}"

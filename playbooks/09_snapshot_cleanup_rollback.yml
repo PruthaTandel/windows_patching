@@ -1,0 +1,101 @@
+---
+- name: Phase 9 - Snapshot cleanup (success) or rollback (failure)
+  hosts: "{{ patch_target | default('patch_now') }}:&windows_targets"
+  gather_facts: false
+  become: false
+  serial: "{{ patch_batch_size | default(1) }}"
+  vars:
+    patch_phase_id: 9
+    patch_phase_name: "Phase 9 - Snapshot cleanup"
+
+  tasks:
+    - name: Re-admit VMs that were dropped after an error
+      ansible.builtin.meta: clear_host_errors
+
+    - name: Work out which phases this VM was expected to finish
+      ansible.builtin.set_fact:
+        patch_phases_expected: >-
+          {{ [2]
+             + ([3] if 'app_servers' in group_names else [])
+             + ([4] if 'db_servers' in group_names else [])
+             + [5, 6]
+             + ([7] if 'db_servers' in group_names else [])
+             + ([8] if 'app_servers' in group_names else []) }}
+
+    - name: Check whether it finished all of them
+      ansible.builtin.set_fact:
+        patch_all_phases_done: >-
+          {{ (patch_phases_expected | difference(patch_phases_done | default([]))) | length == 0 }}
+
+    - name: Decide cleanup, rollback or nothing
+      ansible.builtin.set_fact:
+        patch_phase9_action: >-
+          {{ 'cleanup' if (patch_all_phases_done | bool and not (patch_failed | default(false) | bool))
+             else ('rollback' if (patch_snapshot_created | default(false) | bool) else 'none') }}
+
+    - name: Show the decision
+      ansible.builtin.debug:
+        msg: "Patch ID {{ patch_id | default('none') }} - phases done {{ patch_phases_done | default([]) }} of {{ patch_phases_expected }} - action: {{ patch_phase9_action }}"
+
+    - name: Record a reason for VMs that stopped without reporting one
+      ansible.builtin.set_fact:
+        patch_failed: true
+        patch_failed_phase: "{{ patch_current_phase | default('unknown phase', true) }}"
+        patch_failure_reason: "VM became unreachable, a phase was skipped, or the run was interrupted - check the console log"
+        cacheable: true
+      when:
+        - patch_phase9_action != 'cleanup'
+        - not (patch_failed | default(false) | bool)
+
+    - name: Success path - remove the snapshot
+      when: patch_phase9_action == 'cleanup'
+      block:
+        - name: Remove the pre-patch snapshot
+          ansible.builtin.include_role:
+            name: vmware_snapshot
+          vars:
+            vmware_snapshot_action: remove
+
+        - name: Mark this VM as fully patched
+          ansible.builtin.set_fact:
+            patch_completed: true
+            patch_rollback_status: "Not needed - patching succeeded, snapshot removed"
+            cacheable: true
+
+      rescue:
+        - name: Record the cleanup failure
+          ansible.builtin.include_role:
+            name: patch_tracker
+            tasks_from: record_failure
+          vars:
+            patch_tracker_rollback_note: >-
+              Not reverted (patching itself succeeded). Snapshot {{ patch_snapshot_name | default('PRE_PATCH_' ~ patch_id) }}
+              still exists - remove it manually
+
+    - name: Failure path - revert the VM to the pre-patch snapshot
+      when: patch_phase9_action == 'rollback'
+      block:
+        - name: Revert the snapshot and power the VM back on
+          ansible.builtin.include_role:
+            name: vmware_snapshot_win
+
+        - name: Remember the rollback worked
+          ansible.builtin.set_fact:
+            patch_rollback_status: >-
+              Snapshot {{ patch_snapshot_name | default('PRE_PATCH_' ~ patch_id) }} reverted and VM powered on (snapshot kept for review)
+            cacheable: true
+
+      rescue:
+        - name: Remember the rollback failed
+          ansible.builtin.set_fact:
+            patch_rollback_status: >-
+              Snapshot revert FAILED ({{ (ansible_failed_result.msg | default('unknown error'))
+              | string | regex_replace('\s+', ' ') | truncate(150, True, '...') }})
+              - manual recovery needed
+            cacheable: true
+
+    - name: Nothing to roll back
+      ansible.builtin.set_fact:
+        patch_rollback_status: "No snapshot was taken, so there was nothing to roll back"
+        cacheable: true
+      when: patch_phase9_action == 'none'

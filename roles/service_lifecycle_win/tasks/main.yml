@@ -1,0 +1,31 @@
+---
+- name: Stop the service
+  when: service_lifecycle_action == 'stop'
+  block:
+    - name: Stop Windows service
+      ansible.windows.win_service:
+        name: "{{ service_lifecycle_name }}"
+        state: stopped
+        force_dependent_services: true
+
+    - name: Confirm the port is closed
+      ansible.windows.win_wait_for:
+        port: "{{ service_lifecycle_port | int }}"
+        state: stopped
+        timeout: 120
+      when: service_lifecycle_port is defined
+
+- name: Start the service
+  when: service_lifecycle_action == 'start'
+  block:
+    - name: Start Windows service
+      ansible.windows.win_service:
+        name: "{{ service_lifecycle_name }}"
+        state: started
+
+    - name: Confirm the port is listening
+      ansible.windows.win_wait_for:
+        port: "{{ service_lifecycle_port | int }}"
+        state: started
+        timeout: 120
+      when: service_lifecycle_port is defined
