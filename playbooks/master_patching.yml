@@ -33,23 +33,45 @@
 - import_playbook: 07_db_startup.yml
 - import_playbook: 08_app_startup.yml
 
-#- import_playbook: 09_snapshot_cleanup_rollback.yml
-#  vars:
- #   patch_snapshot_name: "{{ hostvars['localhost']['patch_snapshot_name'] }}"
+# Phase 9 (snapshot cleanup / rollback) is removed.
+# This small play replaces its "mark as patched" step so the report is correct.
+# The pre-patch snapshot is KEPT - remove it manually.
+- name: Mark VMs that completed all phases
+  hosts: "{{ patch_target | default('patch_now') }}:&windows_targets"
+  gather_facts: false
+  tasks:
+    - name: Work out which phases this VM was expected to finish
+      ansible.builtin.set_fact:
+        patch_phases_expected: >-
+          {{ [2]
+             + ([3] if 'app_servers' in group_names else [])
+             + ([4] if 'db_servers' in group_names else [])
+             + [5, 6]
+             + ([7] if 'db_servers' in group_names else [])
+             + ([8] if 'app_servers' in group_names else []) }}
+
+    - name: Mark the VM as patched
+      ansible.builtin.set_fact:
+        patch_completed: true
+        patch_rollback_status: "Not applicable - snapshot kept (phase 9 skipped)"
+        cacheable: true
+      when:
+        - (patch_phases_expected | difference(patch_phases_done | default([]))) | length == 0
+        - not (patch_failed | default(false) | bool)
 
 # Summary: one line per VM
-#- name: Patch cycle summary
-#  hosts: "{{ patch_target | default('patch_now') }}:&windows_targets"
-#  gather_facts: false
-#  tasks:
-#    - name: Show the result for each VM
-#      ansible.builtin.debug:
-#        msg: >-
-#          {{ inventory_hostname }} | patch ID {{ patch_id }} |
-#          snapshot {{ hostvars['localhost']['patch_snapshot_name'] }} |
-#          {{ 'SUCCESS - all phases done, snapshot removed' if (patch_completed | default(false) | bool)
-#             else 'FAILED in ' ~ (patch_failed_phase | default('unknown')) ~ ' - ' ~ (patch_failure_reason | default('')) ~
-#                  ' | rollback: ' ~ (patch_rollback_status | default('n/a')) }}
+- name: Patch cycle summary
+  hosts: "{{ patch_target | default('patch_now') }}:&windows_targets"
+  gather_facts: false
+  tasks:
+    - name: Show the result for each VM
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }} | patch ID {{ patch_id }} |
+          snapshot {{ hostvars['localhost']['patch_snapshot_name'] }} |
+          {{ 'SUCCESS - all phases done, snapshot kept' if (patch_completed | default(false) | bool)
+             else 'FAILED in ' ~ (patch_failed_phase | default('unknown')) ~ ' - ' ~ (patch_failure_reason | default('')) ~
+                  ' | rollback: ' ~ (patch_rollback_status | default('n/a')) }}
 
 # Last: write the CSV report
 - name: Execution report - write the CSV
@@ -59,7 +81,9 @@
   roles:
     - role: execution_report
 
-  # Very last: email the CSV report
+# Very last: email the CSV report
+# SMTP details come from the AAP credential (smtp_host, smtp_port, smtp_username,
+# smtp_password, mail_from); recipients come from the survey (report_to, report_cc).
 - name: Email the patch report
   hosts: localhost
   gather_facts: false
@@ -68,30 +92,29 @@
   tasks:
     - name: Send the report by email
       community.general.mail:
-        host: "smtp.gmail.com"
-        port: "587"
-        username: "tanmaymurkute11@gmail.com"
-        password: "ahiz zxsb wtvv ohft"
+        host: "{{ smtp_host }}"
+        port: "{{ smtp_port | default(587, true) | int }}"
+        username: "{{ smtp_username | default(omit, true) }}"
+        password: "{{ smtp_password | default(omit, true) }}"
         secure: "{{ smtp_secure | default('try', true) }}"
-        from: "tanmaymurkute11@gmail.com"
-        to: "prutha.tandel@citiuscloud.com"
-        cc: "nayakmanish1001@gmail.com"
+        from: "{{ mail_from }}"
+        to: "{{ report_to.split(',') | map('trim') | reject('equalto', '') | list }}"
+        cc: "{{ report_cc.split(',') | map('trim') | reject('equalto', '') | list if (report_cc | default('') | trim | length) > 0 else omit }}"
         subject: "Patch report {{ patch_id }} - {{ patch_target | default('patch_now') }}"
         body: |
           Hello,
- 
+
           The patch cycle {{ patch_id }} has finished for: {{ patch_target | default('patch_now') }}.
           The result for each VM is in the attached CSV report.
- 
+
           Sent automatically by Ansible Automation Platform.
         attach:
           - "{{ report_file }}"
       register: mail_result
       ignore_errors: true
+      when: (report_to | default('') | trim | length) > 0
 
- 
     - name: Warn if the email could not be sent
       ansible.builtin.debug:
         msg: "Report email FAILED: {{ mail_result.msg | default('unknown error') }} - the CSV is still at {{ report_file }}"
       when: mail_result is failed
-   
