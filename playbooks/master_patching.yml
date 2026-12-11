@@ -58,3 +58,39 @@
 
   roles:
     - role: execution_report
+
+  # Very last: email the CSV report
+- name: Email the patch report
+  hosts: localhost
+  gather_facts: false
+  vars:
+    report_file: "{{ playbook_dir }}/../reports/patch_report_{{ patch_id | default('manual') }}.csv"
+  tasks:
+    - name: Send the report by email
+      community.general.mail:
+        host: "smtp.gmail.com"
+        port: "587"
+        username: "tanmaymurkute11@gmail.com"
+        password: "ahiz zxsb wtvv ohft"
+        secure: "{{ smtp_secure | default('try', true) }}"
+        from: "tanmaymurkute11@gmail.com"
+        to: "{{ report_to.split(',') | map('trim') | reject('equalto', '') | list }}"
+        subject: "Patch report {{ patch_id }} - {{ patch_target | default('patch_now') }}"
+        body: |
+          Hello,
+ 
+          The patch cycle {{ patch_id }} has finished for: {{ patch_target | default('patch_now') }}.
+          The result for each VM is in the attached CSV report.
+ 
+          Sent automatically by Ansible Automation Platform.
+        attach:
+          - "{{ report_file }}"
+      register: mail_result
+      ignore_errors: true
+      when: (report_to | default('') | trim | length) > 0
+ 
+    - name: Warn if the email could not be sent
+      ansible.builtin.debug:
+        msg: "Report email FAILED: {{ mail_result.msg | default('unknown error') }} - the CSV is still at {{ report_file }}"
+      when: mail_result is failed
+   
