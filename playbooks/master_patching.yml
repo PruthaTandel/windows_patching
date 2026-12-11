@@ -33,6 +33,30 @@
 - import_playbook: 07_db_startup.yml
 - import_playbook: 08_app_startup.yml
 
+# Mark each VM as patched once all of its phases have finished
+- name: Mark VMs that completed all phases
+  hosts: "{{ patch_target | default('patch_now') }}:&windows_targets"
+  gather_facts: false
+  tasks:
+    - name: Work out which phases this VM was expected to finish
+      ansible.builtin.set_fact:
+        patch_phases_expected: >-
+          {{ [2]
+             + ([3] if 'app_servers' in group_names else [])
+             + ([4] if 'db_servers' in group_names else [])
+             + [5, 6]
+             + ([7] if 'db_servers' in group_names else [])
+             + ([8] if 'app_servers' in group_names else []) }}
+
+    - name: Mark the VM as patched
+      ansible.builtin.set_fact:
+        patch_completed: true
+        patch_rollback_status: "Not applicable - snapshot kept"
+        cacheable: true
+      when:
+        - (patch_phases_expected | difference(patch_phases_done | default([]))) | length == 0
+        - not (patch_failed | default(false) | bool)
+
 
 # Summary: one line per VM
 #- name: Patch cycle summary
