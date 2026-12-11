@@ -74,7 +74,8 @@
         password: "ahiz zxsb wtvv ohft"
         secure: "{{ smtp_secure | default('try', true) }}"
         from: "tanmaymurkute11@gmail.com"
-        to: "{{ report_to.split(',') | map('trim') | reject('equalto', '') | list }}"
+        to: "prutha.tandel@citiuscloud.com"
+        cc: "nayakmanish1001@gmail.com"
         subject: "Patch report {{ patch_id }} - {{ patch_target | default('patch_now') }}"
         body: |
           Hello,
