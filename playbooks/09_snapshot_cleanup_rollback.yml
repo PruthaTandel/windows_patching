@@ -72,30 +72,30 @@
               Not reverted (patching itself succeeded). Snapshot {{ patch_snapshot_name | default('PRE_PATCH_' ~ patch_id) }}
               still exists - remove it manually
 
-    - name: Failure path - revert the VM to the pre-patch snapshot
-      when: patch_phase9_action == 'rollback'
-      block:
-        - name: Revert the snapshot and power the VM back on
-          ansible.builtin.include_role:
-            name: vmware_snapshot_win
+    # - name: Failure path - revert the VM to the pre-patch snapshot
+    #   when: patch_phase9_action == 'rollback'
+    #   block:
+    #     - name: Revert the snapshot and power the VM back on
+    #       ansible.builtin.include_role:
+    #         name: vmware_snapshot_win
 
-        - name: Remember the rollback worked
-          ansible.builtin.set_fact:
-            patch_rollback_status: >-
-              Snapshot {{ patch_snapshot_name | default('PRE_PATCH_' ~ patch_id) }} reverted and VM powered on (snapshot kept for review)
-            cacheable: true
+    #     - name: Remember the rollback worked
+    #       ansible.builtin.set_fact:
+    #         patch_rollback_status: >-
+    #           Snapshot {{ patch_snapshot_name | default('PRE_PATCH_' ~ patch_id) }} reverted and VM powered on (snapshot kept for review)
+    #         cacheable: true
 
-      rescue:
-        - name: Remember the rollback failed
-          ansible.builtin.set_fact:
-            patch_rollback_status: >-
-              Snapshot revert FAILED ({{ (ansible_failed_result.msg | default('unknown error'))
-              | string | regex_replace('\s+', ' ') | truncate(150, True, '...') }})
-              - manual recovery needed
-            cacheable: true
+    #   rescue:
+    #     - name: Remember the rollback failed
+    #       ansible.builtin.set_fact:
+    #         patch_rollback_status: >-
+    #           Snapshot revert FAILED ({{ (ansible_failed_result.msg | default('unknown error'))
+    #           | string | regex_replace('\s+', ' ') | truncate(150, True, '...') }})
+    #           - manual recovery needed
+    #         cacheable: true
 
-    - name: Nothing to roll back
-      ansible.builtin.set_fact:
-        patch_rollback_status: "No snapshot was taken, so there was nothing to roll back"
-        cacheable: true
-      when: patch_phase9_action == 'none'
+    # - name: Nothing to roll back
+    #   ansible.builtin.set_fact:
+    #     patch_rollback_status: "No snapshot was taken, so there was nothing to roll back"
+    #     cacheable: true
+    #   when: patch_phase9_action == 'none'
