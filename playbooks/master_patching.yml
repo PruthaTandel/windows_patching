@@ -32,6 +32,9 @@
 - import_playbook: 06_reboot.yml
 - import_playbook: 07_db_startup.yml
 - import_playbook: 08_app_startup.yml
+- import_playbook: 09_snapshot_cleanup_rollback.yml
+  vars:
+    patch_snapshot_name: "{{ hostvars['localhost']['patch_snapshot_name'] }}"
 
 # Mark each VM as patched once all of its phases have finished
 - name: Mark VMs that completed all phases
