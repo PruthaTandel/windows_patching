@@ -1,39 +1,188 @@
 ---
-# Creates a ONE-TIME AAP schedule that runs the snapshot cleanup template
-# (11_snapshot_cleanup_scheduled.yml) 3 days from now.
-# Runs as the second node of the patching workflow, after master_patching.yml.
-# Controller login comes from the "Red Hat Ansible Automation Platform"
-# credential attached to the job template (no passwords in this file).
-
-- name: Schedule snapshot cleanup 3 days after this patch cycle
+# Schedules a ONE-TIME AAP job that deletes the Windows pre-patch snapshot
+# after <snapshot_retention_days> days (default 3).
+#
+# Run this as its own Job Template (or call it right after the snapshot phase).
+# Required extra vars:
+#   patch_id                 e.g. CHG0000123
+#   patch_target             inventory group, e.g. patch_now
+#   patch_snapshot_name      the exact name built in Phase 0 of the master playbook
+#                            (e.g. CHG0000123_20261218_101500). Optional but recommended.
+#   aap_controller_url       e.g. https://aap.example.com
+#   aap_win_delete_template_id   ID of the Windows snapshot-delete Job Template
+- name: Schedule Windows snapshot deletion in AAP
   hosts: localhost
   gather_facts: false
+  connection: local
+
   vars:
-    cleanup_template_name: "Snapshot_cleanup_template"   # exact name of the AAP template that runs 11_snapshot_cleanup_scheduled.yml
+    aap_validate_certs: false
+    aap_schedule_buffer_minutes: 5
     snapshot_retention_days: 3
+
+    # Windows master playbook names the snapshot <patch_id>_<IST date-time>.
+    # The time part cannot be guessed later, so use the exact name if it is passed in;
+    # otherwise fall back to the patch_id, and the delete playbook matches by prefix.
+    win_snapshot_name: "{{ patch_snapshot_name | default(patch_id) }}"
+    win_snapshot_prefix: "{{ patch_id }}_"
+
+    aap_schedule_name: "DELETE_WIN_SNAPSHOT_{{ patch_id }}"
+
+    # Token comes from an AAP custom credential (env var)
+    aap_api_token: "{{ lookup('ansible.builtin.env', 'AAP_API_TOKEN') }}"
+
   tasks:
-    - name: Stop if no patch_id was given
+
+    # 1. VALIDATE INPUTS
+    - name: Validate mandatory scheduler inputs
       ansible.builtin.assert:
         that:
+          - patch_target is defined
+          - patch_target | string is match('^[A-Za-z0-9_.-]+$')
           - patch_id is defined
-          - patch_id | string | length > 0
-        fail_msg: "patch_id is missing - run with -e patch_id=CHG000000X"
+          - patch_id | string is match('^[A-Za-z0-9_-]+$')
+          - (snapshot_retention_days | string) is match('^[0-9]+$')
+          - snapshot_retention_days | int >= 1
+          - aap_controller_url is defined
+          - aap_controller_url | string | length > 0
+          - aap_win_delete_template_id is defined
+          - aap_win_delete_template_id | int > 0
+          - aap_api_token | length > 0
+        fail_msg: >-
+          Missing or invalid scheduler input. Required: patch_target, patch_id,
+          snapshot_retention_days, aap_controller_url, aap_win_delete_template_id
+          and the AAP API token.
+        quiet: true
 
-    - name: Work out the run time (now + retention days, IST)
+    - name: Normalize AAP Controller URL
       ansible.builtin.set_fact:
-        cleanup_run_at: "{{ lookup('ansible.builtin.pipe', 'TZ=Asia/Kolkata date -d \"' ~ snapshot_retention_days ~ ' days\" +%Y%m%dT%H%M%S') }}"
+        aap_api_base_url: "{{ aap_controller_url | regex_replace('/+$', '') }}"
 
-    - name: Create the one-time schedule on the cleanup template
-      awx.awx.schedule:
-        name: "Snapshot cleanup - {{ patch_id }}"
-        unified_job_template: "{{ cleanup_template_name }}"
-        rrule: "DTSTART;TZID=Asia/Kolkata:{{ cleanup_run_at }} RRULE:FREQ=MINUTELY;INTERVAL=1;COUNT=1"
-        extra_data:
-          patch_id: "{{ patch_id }}"
-          patch_target: "{{ patch_target | default('patch_now') }}"
-        enabled: true
-        state: present
+    # 2. CALCULATE SCHEDULE DATE (UTC)
+    - name: Calculate future schedule time in UTC
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - >-
+            from datetime import datetime, timezone, timedelta;
+            print((datetime.now(timezone.utc)
+            + timedelta(days={{ snapshot_retention_days | int }},
+            minutes={{ aap_schedule_buffer_minutes | int }}))
+            .strftime('%Y%m%dT%H%M%SZ'))
+      register: aap_schedule_start
+      changed_when: false
 
-    - name: Show when the cleanup will run
+    - name: Display calculated schedule time
       ansible.builtin.debug:
-        msg: "Snapshot cleanup for {{ patch_id }} scheduled at {{ cleanup_run_at }} IST on template '{{ cleanup_template_name }}'"
+        msg:
+          - "Patch ID: {{ patch_id }}"
+          - "Snapshot to delete: {{ win_snapshot_name }}"
+          - "Retention: {{ snapshot_retention_days }} days"
+          - "Deletion time UTC: {{ aap_schedule_start.stdout }}"
+
+    # 3. VALIDATE THE WINDOWS DELETE JOB TEMPLATE
+    - name: Retrieve Windows snapshot deletion job template
+      ansible.builtin.uri:
+        url: "{{ aap_api_base_url }}/api/controller/v2/job_templates/{{ aap_win_delete_template_id }}/"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ aap_api_token }}"
+          Content-Type: application/json
+        validate_certs: "{{ aap_validate_certs }}"
+        return_content: true
+        status_code: 200
+      register: aap_delete_template
+      no_log: true
+
+    - name: Make sure the template accepts extra variables at launch
+      ansible.builtin.assert:
+        that:
+          - aap_delete_template.json.ask_variables_on_launch | bool
+        fail_msg: >-
+          Job template {{ aap_win_delete_template_id }} must have
+          "Prompt on launch" enabled for Variables, otherwise the schedule's
+          extra_data (snapshot name, target group) is ignored.
+        quiet: true
+
+    # 4. CHECK FOR DUPLICATE SCHEDULE
+    - name: Retrieve existing schedules for the deletion template
+      ansible.builtin.uri:
+        url: "{{ aap_api_base_url }}/api/controller/v2/job_templates/{{ aap_win_delete_template_id }}/schedules/?page_size=200"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ aap_api_token }}"
+          Content-Type: application/json
+        validate_certs: "{{ aap_validate_certs }}"
+        return_content: true
+        status_code: 200
+      register: aap_existing_schedules
+      no_log: true
+
+    - name: Ensure schedule listing is complete
+      ansible.builtin.assert:
+        that:
+          - aap_existing_schedules.json.next is none
+        fail_msg: >-
+          More than one page of schedules exists. Duplicate checking cannot
+          be guaranteed. Review the existing schedules before proceeding.
+        quiet: true
+
+    - name: Check for an existing schedule with this patch ID
+      ansible.builtin.set_fact:
+        aap_duplicate_schedule: >-
+          {{ aap_existing_schedules.json.results
+             | selectattr('name', 'equalto', aap_schedule_name)
+             | list }}
+
+    - name: Prevent duplicate schedule creation
+      ansible.builtin.assert:
+        that:
+          - aap_duplicate_schedule | length == 0
+        fail_msg: >-
+          A schedule named {{ aap_schedule_name }} already exists.
+          Check the existing AAP schedule before retrying.
+        quiet: true
+
+    # 5. CREATE ONE-TIME SCHEDULE
+    - name: Create Windows snapshot deletion schedule in AAP
+      ansible.builtin.uri:
+        url: "{{ aap_api_base_url }}/api/controller/v2/job_templates/{{ aap_win_delete_template_id }}/schedules/"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ aap_api_token }}"
+          Content-Type: application/json
+        body_format: json
+        body:
+          name: "{{ aap_schedule_name }}"
+          description: >-
+            Automatic Windows snapshot deletion for {{ patch_id }}.
+            Target group: {{ patch_target }}.
+            Retention: {{ snapshot_retention_days }} days.
+          rrule: >-
+            DTSTART:{{ aap_schedule_start.stdout }}
+            RRULE:FREQ=DAILY;INTERVAL=1;COUNT=1
+          extra_data:
+            patch_id: "{{ patch_id }}"
+            target_group: "{{ patch_target }}"
+            snapshot_name: "{{ win_snapshot_name }}"
+            snapshot_prefix: "{{ win_snapshot_prefix }}"
+        validate_certs: "{{ aap_validate_certs }}"
+        return_content: true
+        status_code: 201
+      register: aap_created_schedule
+      no_log: true
+
+    # 6. DISPLAY RESULT
+    - name: Display schedule creation summary
+      ansible.builtin.debug:
+        msg:
+          - "Windows snapshot deletion schedule created successfully."
+          - "Schedule name: {{ aap_schedule_name }}"
+          - "Schedule ID: {{ aap_created_schedule.json.id }}"
+          - "Patch ID: {{ patch_id }}"
+          - "Target group: {{ patch_target }}"
+          - "Snapshot name: {{ win_snapshot_name }}"
+          - "Retention days: {{ snapshot_retention_days }}"
+          - "Scheduled UTC: {{ aap_schedule_start.stdout }}"
+          - "Deletion template ID: {{ aap_win_delete_template_id }}"
